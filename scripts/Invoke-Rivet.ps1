@@ -294,6 +294,7 @@ function Invoke-Rivet {
     }
 
     $profileConfig = if ([System.IO.File]::Exists($resolvedConfigPath)) { Get-RivetConfiguration -ConfigPath $resolvedConfigPath } else { $null }
+    $tagging = if ($profileConfig) { $profileConfig.tagging }
     $repositoryProfile = Get-RivetProfile -Config $profileConfig
     if (($Profile -or $Manifest) -and -not ($Command -in @('init', 'bootstrap') -or $Init -or $Bootstrap)) {
         throw '-Profile and -Manifest are initialization options. Subsequent commands use repo_config.json.'
@@ -397,7 +398,7 @@ function Invoke-Rivet {
     }
 
     if ($Command -eq 'version' -or $VersionReport) {
-        $null = Write-RivetVersionReport -RepositoryRoot $resolvedRepoRoot
+        $null = Write-RivetVersionReport -RepositoryRoot $resolvedRepoRoot -Tagging $tagging
         return
     }
 
@@ -466,7 +467,9 @@ function Invoke-Rivet {
     } else {
         try {
             Write-LazyLog -Level act -Title 'VERSION' -Message 'Calculating version from Conventional Commits.' -Log
-            $version = Get-ConventionalCommitVersion -RepositoryRoot $resolvedRepoRoot
+            $versionBase = if ($PrepRelease) { $FromTag }
+            $version = Get-ConventionalCommitVersion -RepositoryRoot $resolvedRepoRoot -Tagging $tagging -Base $versionBase
+            if ($PrepRelease -and -not $FromTag) { $FromTag = $version.LastTag }
             $null = @(& $repositoryProfile.UpdateVersion $resolvedRepoRoot $profileConfig $version.Version ([bool]$DryRun) *>&1)
             Write-LazyLog -Level suc -Title 'VERSION' -Message "Resolved $($version.Version) using a $($version.BumpType) bump across $($version.CommitsScanned) commits." -Log
             Add-ReportRow -State 'OK' -Label 'VERSION' -Detail "$($version.Version) | $($version.BumpType) | $($version.CommitsScanned) commits"
@@ -542,7 +545,7 @@ function Invoke-Rivet {
             } elseif ($FromTag) {
                 "the explicit $FromTag baseline"
             } else {
-                'the latest reachable GitLab release tag'
+                'the latest reachable published release tag'
             }
             $actionVerb = if ($RebuildChangelog) { 'Rebuilding complete changelog from' } else { 'Generating changelog and release notes from' }
             Write-LazyLog -Level act -Title 'RELEASE' -Message "$actionVerb $rangeMessage." -Log
@@ -598,6 +601,7 @@ function Invoke-Rivet {
             if (-not [string]::IsNullOrWhiteSpace($FromTag)) { $mergeRequestParameters.FromTag = $FromTag }
             if (-not [string]::IsNullOrWhiteSpace($ReleaseVersion)) { $mergeRequestParameters.Version = $ReleaseVersion }
             elseif (-not $SkipVersion) { $mergeRequestParameters.Version = $version.Version }
+            if ($PrepRelease -and -not $SkipVersion) { $mergeRequestParameters.BumpType = $version.BumpType }
             if (-not [string]::IsNullOrWhiteSpace($CommitScope)) { $mergeRequestParameters.Scope = $CommitScope }
             $null = @(Update-MergeRequestDocumentation @mergeRequestParameters *>&1)
             $modeDetail = if ($DryRun) { 'merge-request documentation previewed' } else { 'merge-request documentation synchronized' }

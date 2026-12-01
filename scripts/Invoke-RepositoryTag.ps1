@@ -41,14 +41,6 @@ function Invoke-RepositoryTag {
     if ($releaseSuffix -notmatch '^-[A-Za-z0-9][A-Za-z0-9.-]*$') { throw 'tagging.releaseSuffix must begin with a hyphen.' }
     if ($remote -notmatch '^[A-Za-z0-9._/-]+$') { throw 'tagging.remote contains unsupported characters.' }
 
-    if ([string]::IsNullOrWhiteSpace($Version)) {
-        $calculated = Get-ConventionalCommitVersion -RepositoryRoot $repositoryPath
-        $Version = [string]$calculated.Version
-    }
-    $baseVersion = $Version.TrimStart('v')
-    if ($baseVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Tag version must be MAJOR.MINOR.PATCH; received '$Version'." }
-    $tagName = "$prefix$baseVersion$(if ($Snapshot) { '' } else { $releaseSuffix })"
-
     $head = (& git -C $repositoryPath rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve repository HEAD.' }
     $shortHead = (& git -C $repositoryPath rev-parse --short=12 HEAD).Trim()
@@ -66,6 +58,14 @@ function Invoke-RepositoryTag {
         $safeFetchOutput = @($fetchOutput | ForEach-Object { ([string]$_) -replace '(?i)(https?://)[^/@\s]+@', '$1***@' })
         throw "Unable to refresh remote '$remote'. $($safeFetchOutput -join ' ')"
     }
+
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $calculated = Get-ConventionalCommitVersion -RepositoryRoot $repositoryPath -Tagging $tagging
+        $Version = [string]$calculated.Version
+    }
+    $baseVersion = $Version.TrimStart('v')
+    if ($baseVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Tag version must be MAJOR.MINOR.PATCH; received '$Version'." }
+    $tagName = "$prefix$baseVersion$(if ($Snapshot) { '' } else { $releaseSuffix })"
 
     $null = & git -C $repositoryPath show-ref --verify --quiet "refs/tags/$tagName"
     $localTagExists = $LASTEXITCODE -eq 0

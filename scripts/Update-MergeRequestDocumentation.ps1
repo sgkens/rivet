@@ -12,6 +12,8 @@ function Update-MergeRequestDocumentation {
         Optional reachable Git ref used as the beginning of the change range.
     .PARAMETER Version
         Release version. Defaults to the selected profile manifest.
+    .PARAMETER BumpType
+        Uses the bump already calculated during release preparation.
     .PARAMETER TargetBranch
         Merge-request target branch. Defaults to main.
     .PARAMETER IncludeCommitHash
@@ -32,6 +34,7 @@ function Update-MergeRequestDocumentation {
         [string]$FromTag,
         [ValidatePattern('^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')]
         [string]$Version,
+        [ValidateSet('none', 'patch', 'minor', 'major')][string]$BumpType,
         [string]$Scope,
         [string]$TargetBranch = 'main',
         [switch]$IncludeCommitHash = $true,
@@ -68,7 +71,7 @@ function Update-MergeRequestDocumentation {
 
     $minorLookup = [System.Collections.Generic.HashSet[string]]::new([string[]]@('feat'), [System.StringComparer]::OrdinalIgnoreCase)
     $patchLookup = [System.Collections.Generic.HashSet[string]]::new([string[]]@('fix', 'perf'), [System.StringComparer]::OrdinalIgnoreCase)
-    $bumpType = 'none'
+    $calculatedBump = 'none'
     $commitCount = 0
 
     $changes = [System.Collections.Generic.List[string]]::new()
@@ -85,11 +88,11 @@ function Update-MergeRequestDocumentation {
         $parsed = ConvertFrom-ConventionalCommit -Subject $fields[3].Trim()
 
         if ($parsed.Breaking) {
-            $bumpType = 'major'
-        } elseif ($parsed.IsConventional -and $minorLookup.Contains($parsed.Type) -and $bumpType -ne 'major') {
-            $bumpType = 'minor'
-        } elseif ($parsed.IsConventional -and $patchLookup.Contains($parsed.Type) -and $bumpType -eq 'none') {
-            $bumpType = 'patch'
+            $calculatedBump = 'major'
+        } elseif ($parsed.IsConventional -and $minorLookup.Contains($parsed.Type) -and $calculatedBump -ne 'major') {
+            $calculatedBump = 'minor'
+        } elseif ($parsed.IsConventional -and $patchLookup.Contains($parsed.Type) -and $calculatedBump -eq 'none') {
+            $calculatedBump = 'patch'
         }
 
         if (-not [string]::IsNullOrWhiteSpace($Scope) -and $parsed.Scope -ine $Scope) { continue }
@@ -105,7 +108,8 @@ function Update-MergeRequestDocumentation {
     }
     if ($changes.Count -eq 0) { $changes.Add('- No non-merge commits were found in the selected range.') }
 
-    $mrTitle = "Release ($bumpType) $projectName $Version"
+    $releaseBump = if ($BumpType) { $BumpType } else { $calculatedBump }
+    $mrTitle = "Release ($releaseBump) $projectName $Version"
 
     $path = Resolve-RivetPath -RepositoryRoot $repositoryPath -ItemName 'mr.md'
     $templateCandidates = @(

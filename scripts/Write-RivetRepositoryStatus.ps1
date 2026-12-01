@@ -10,7 +10,7 @@ function Write-RivetRepositoryStatus {
     )
 
     $config = Get-RivetConfiguration -ConfigPath $ConfigPath
-    $version = Get-ConventionalCommitVersion -RepositoryRoot $RepositoryRoot
+    $version = Get-ConventionalCommitVersion -RepositoryRoot $RepositoryRoot -Tagging $config.tagging
     $branch = (& git -C $RepositoryRoot branch --show-current).Trim()
     $head = (& git -C $RepositoryRoot rev-parse --short=12 HEAD).Trim()
     $upstream = (& git -C $RepositoryRoot rev-parse --abbrev-ref '@{upstream}' 2>$null)
