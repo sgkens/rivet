@@ -305,21 +305,63 @@ Describe 'ConvertFrom-ConventionalCommit' {
 }
 
 Describe 'Get-ConventionalCommitVersion' {
-    It 'applies every bump in sequence from the nearest reachable tag' {
-        $repo = Join-Path $TestDrive 'version-repo'
+    It 'applies the highest bump once for <Case>' -ForEach @(
+        @{ Case = 'patches'; Subjects = @('fix: correct fixture', 'perf: speed up fixture'); Version = '1.2.4'; Bump = 'patch' }
+        @{ Case = 'fix then feature'; Subjects = @('fix: correct fixture', 'feat: extend fixture'); Version = '1.3.0'; Bump = 'minor' }
+        @{ Case = 'feature then fix'; Subjects = @('feat: extend fixture', 'fix: correct fixture'); Version = '1.3.0'; Bump = 'minor' }
+        @{ Case = 'breaking changes'; Subjects = @('feat!: replace fixture', 'fix!: remove old fixture'); Version = '2.0.0'; Bump = 'major' }
+    ) {
+        $repo = Join-Path $TestDrive "version-$Case"
         New-TestRepository -Root $repo -Version '1.2.3'
         Invoke-TestGit $repo tag --delete v1.2.3 | Out-Null
         Invoke-TestGit $repo tag v1.2.3-release | Out-Null
-        [System.IO.File]::AppendAllText((Join-Path $repo 'README.md'), "`nfix")
-        Invoke-TestGit $repo add --all | Out-Null
-        Invoke-TestGit $repo commit -m 'fix(core): correct fixture' | Out-Null
-        [System.IO.File]::AppendAllText((Join-Path $repo 'README.md'), "`nfeat")
-        Invoke-TestGit $repo add --all | Out-Null
-        Invoke-TestGit $repo commit -m 'feat(core): extend fixture' | Out-Null
+        foreach ($subject in $Subjects) { Invoke-TestGit $repo commit --allow-empty -m $subject | Out-Null }
         $result = Get-ConventionalCommitVersion -RepositoryRoot $repo
-        $result.Version | Should -Be '1.3.1'
+        $result.Version | Should -Be $Version
         $result.LastTag | Should -Be 'v1.2.3-release'
-        $result.BumpType | Should -Be 'minor'
+        $result.BumpType | Should -Be $Bump
+        $result.CommitsScanned | Should -Be 2
+    }
+
+    It 'selects only the configured production family and reports breaking footers' {
+        $repo = Join-Path $TestDrive 'production-version'
+        New-TestRepository -Root $repo -Version '1.2.3'
+        $tagging = @{ prefix = 'pkg-'; releaseSuffix = '-prod.1' }
+        Invoke-TestGit $repo tag pkg-1.2.3-prod.1 | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'refactor: update fixture' -m 'BREAKING CHANGE: old fixture removed' | Out-Null
+        foreach ($tag in 'pkg-1.2.4', 'pkg-01.2.4-prod.1', 'pkg-3.0.0-prod.1-rc.1', 'demo-rebuild') {
+            Invoke-TestGit $repo tag $tag | Out-Null
+        }
+        $result = Get-ConventionalCommitVersion -RepositoryRoot $repo -Tagging $tagging -IncludeInputs
+        $result.LastTag | Should -Be 'pkg-1.2.3-prod.1'
+        $result.Version | Should -Be '2.0.0'
+        $result.Inputs[0].BumpType | Should -Be 'major'
+    }
+
+    It 'uses 0.0.0 for an empty or genuinely untagged repository' {
+        $repo = Join-Path $TestDrive 'first-release'
+        [void][System.IO.Directory]::CreateDirectory($repo)
+        Invoke-TestGit $repo init --initial-branch=main | Out-Null
+        (Get-ConventionalCommitVersion -RepositoryRoot $repo).Version | Should -Be '0.0.0'
+        Invoke-TestGit $repo config user.name testuser | Out-Null
+        Invoke-TestGit $repo config user.email test@example.invalid | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix: first change' | Out-Null
+        (Get-ConventionalCommitVersion -RepositoryRoot $repo).Version | Should -Be '0.0.1'
+    }
+
+    It 'refuses to calculate from incomplete or disconnected production history' {
+        $repo = Join-Path $TestDrive 'disconnected-release'
+        New-TestRepository -Root $repo -Version '1.2.3'
+        $tagging = @{ prefix = 'v'; releaseSuffix = '-release' }
+        Invoke-TestGit $repo switch -c release-line | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'chore: release elsewhere' | Out-Null
+        Invoke-TestGit $repo tag v1.2.3-release | Out-Null
+        Invoke-TestGit $repo switch main | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix: current branch' | Out-Null
+        { Get-ConventionalCommitVersion -RepositoryRoot $repo -Tagging $tagging } | Should -Throw '*none is reachable*'
+        $shallow = Join-Path $TestDrive 'shallow-release'
+        Invoke-TestGit $repo clone --depth 1 ([uri]::new($repo).AbsoluteUri) $shallow | Out-Null
+        { Get-ConventionalCommitVersion -RepositoryRoot $shallow -Tagging $tagging } | Should -Throw '*shallow checkout*'
     }
 }
 
@@ -579,6 +621,24 @@ Describe 'Update-ReleaseDocumentation' {
 }
 
 Describe 'Invoke-RepositoryTag' {
+    It 'calculates from the fetched production tag even when a newer snapshot exists' {
+        $repo = Join-Path $TestDrive 'production-tag-repo'
+        $remote = Join-Path $TestDrive 'production-tag-remote.git'
+        New-TestRepository -Root $repo -Version '1.2.3'
+        & git init --bare $remote | Out-Null
+        Invoke-TestGit $repo remote add origin $remote | Out-Null
+        Invoke-TestGit $repo tag v1.2.3-release | Out-Null
+        Invoke-TestGit $repo push --set-upstream origin main v1.2.3-release | Out-Null
+        Invoke-TestGit $repo tag --delete v1.2.3-release | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix: after release' | Out-Null
+        Invoke-TestGit $repo tag v1.2.4 | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix: after snapshot' | Out-Null
+        $config = Join-Path $repo 'repo_config.json'
+        New-TestConfig -Path $config
+        (Invoke-RepositoryTag -RepositoryRoot $repo -ConfigPath $config -DryRun).Tag | Should -Be 'v1.2.4-release'
+        (Invoke-RepositoryTag -RepositoryRoot $repo -ConfigPath $config -DryRun -Snapshot).Tag | Should -Be 'v1.2.4'
+    }
+
     It 'reports dirty worktree blockers during dry-run' {
         $repo = Join-Path $TestDrive 'tag-repo'
         $remote = Join-Path $TestDrive 'tag-remote.git'
@@ -1397,6 +1457,7 @@ Describe 'Repository profiles' {
     It 'runs the complete local psm workflow in a repository with JavaScript tooling' {
         $repo = Join-Path $TestDrive 'psm-mixed'
         $configPath = New-PSProfileRepository $repo
+        Invoke-TestGit $repo tag v0.1.0-release | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $repo 'package.json'), '{"name":"docs","version":"9.0.0"}')
         [System.IO.File]::WriteAllText((Join-Path $repo 'bunfig.toml'), '')
         Invoke-TestGit $repo add --all | Out-Null
@@ -1431,6 +1492,22 @@ Describe 'Repository profiles' {
         $profile = Get-RivetProfile -Config $config
         @(& $profile.ReleaseFiles $repo $config) | Should -Contain 'src/Fixture.psd1'
         @(& $profile.ReviewVersions $repo $config) | Should -Contain 'src/Fixture.psd1=0.2.0'
+    }
+
+    It 'uses the production range and breaking footer when preparing a release automatically' {
+        $repo = Join-Path $TestDrive 'psm-production-release'
+        $null = New-PSProfileRepository $repo
+        Invoke-TestGit $repo commit --allow-empty -m 'feat: previous release feature' | Out-Null
+        Invoke-TestGit $repo tag v0.2.0-release | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'refactor: replace fixture' -m 'BREAKING CHANGE: removes the old fixture' | Out-Null
+        Invoke-TestGit $repo tag v0.2.1 | Out-Null
+        Invoke-Rivet -RepositoryRoot $repo -Command prep-release -Raw | Out-Null
+        (Get-RivetPSModuleManifest -RepositoryRoot $repo -Manifest 'src/Fixture.psd1').Version | Should -Be '1.0.0'
+        $notes = [System.IO.File]::ReadAllText((Join-Path $repo 'release-notes.md'))
+        $notes | Should -Match 'v0\.2\.0-release\.\.HEAD'
+        $notes | Should -Not -Match 'previous release feature'
+        $mr = [System.IO.File]::ReadAllText((Resolve-RivetPath -RepositoryRoot $repo -ItemName 'mr.md'))
+        $mr | Should -Match 'Release \(major\)'
     }
 
     It 'blocks a PowerShell tag when the module version differs from the proposed tag' {
@@ -1482,7 +1559,7 @@ $definition
             $config.profile = $name
             [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 20))
             { Invoke-Rivet -RepositoryRoot $repo -SkipReadmeMetadata -SkipTableOfContents -SkipReadmeValidation -Raw } | Should -Not -Throw
-            [System.IO.File]::ReadAllText((Join-Path $repo 'custom-version.txt')) | Should -Be '0.1.0'
+            [System.IO.File]::ReadAllText((Join-Path $repo 'custom-version.txt')) | Should -Be '0.0.0'
         } finally {
             if ([System.IO.Directory]::Exists($folder)) { [System.IO.Directory]::Delete($folder, $true) }
         }

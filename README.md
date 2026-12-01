@@ -123,7 +123,7 @@ Initialize configuration and apply GitLab project metadata:
 
 Executing `run.ps1` without explicit action switches runs the default metadata maintenance cycle. This process:
 
-1. Calculates the next SemVer version from Conventional Commits after the nearest reachable stable tag.
+1. Calculates the next SemVer version from Conventional Commits after the nearest reachable production tag.
 2. Synchronizes version strings across `package.json` and `jsr.jsonc`.
 3. Re-renders the centered HTML metadata block in `README.md` via `jsheader.ps1`.
 4. Regenerates the Markdown table of contents within the collapsible `<details>` block via `New-MarkdownTOC.ps1`.
@@ -196,6 +196,16 @@ Launch the interactive command center:
 3. Validates required `README.md` heading structure.
 4. Finalizes the dated release section in `CHANGELOG.md` and generates `release-notes.md`.
 5. Generates or updates the working merge request document (`mr.md`) with the Conventional Commit bump type in the title (`Release (<type>) <Project> <Version>`).
+
+Rivet applies one version bump per release. Breaking changes take precedence over features, and
+features take precedence over fixes and performance changes. Two fixes after `v1.2.3-release`
+produce `1.2.4`.
+
+`tagging.prefix` and `tagging.releaseSuffix` select the production baseline for version reports,
+release preparation, and automatic tagging. Snapshot tags do not advance the production baseline.
+Use `prep-release -FromTag <tag>` to select a reachable legacy SemVer tag explicitly. In complete
+history with no production tags, calculation starts at `0.0.0`. If matching tags exist outside
+the current history or a shallow checkout has no matching baseline, Rivet reports the problem.
 
 Passing `-Commit` opens the patch review workflow and automatically stages modified release files from `package.json`, `package-lock.json`, `jsr.jsonc`, `bun.lock`, `bunfig.toml`, `CHANGELOG.md`, `release-notes.md`, `docs/data/changelog.json`, `README.md`, and `README-npm.md`.
 
