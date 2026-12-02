@@ -25,6 +25,16 @@ function Update-ReleaseDocumentation {
         Appends the short commit hash to each generated change. Enabled by default.
     .PARAMETER IncludeAuthor
         Appends the commit author after the commit hash. Enabled by default.
+    .PARAMETER Exclude
+        Case-insensitive wildcard patterns matched against original commit subjects in both documents.
+    .PARAMETER ChangelogExclude
+        Additional subject patterns for changelog Markdown and JSON.
+    .PARAMETER ReleaseNotesExclude
+        Additional subject patterns for release notes.
+    .PARAMETER DisableCommitAuthors
+        Omits author attribution from generated Markdown and JSON entries.
+    .PARAMETER DisableShaHash
+        Omits commit links and hashes from generated Markdown and JSON entries.
     .PARAMETER WriteChangelogJson
         Writes a curated, structured changelog projection for documentation.
         Only breaking, feat, fix, and perf commits are included.
@@ -49,6 +59,11 @@ function Update-ReleaseDocumentation {
         [Alias('RebuildChangelog')][switch]$Rebuild,
         [switch]$IncludeCommitHash = $true,
         [switch]$IncludeAuthor = $true,
+        [string[]]$Exclude = @(),
+        [string[]]$ChangelogExclude = @(),
+        [string[]]$ReleaseNotesExclude = @(),
+        [Alias('DisableCommitAuthers')][switch]$DisableCommitAuthors,
+        [switch]$DisableShaHash,
         [switch]$WriteChangelogJson,
         [string]$ChangelogJsonPath = 'docs/data/changelog.json',
         [switch]$DryRun
@@ -98,16 +113,60 @@ function Update-ReleaseDocumentation {
 
     $categoryOrder = @('Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security')
     $format = '%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1e'
+    $showHash = $IncludeCommitHash -and -not $DisableShaHash
+    $showAuthor = $IncludeAuthor -and -not $DisableCommitAuthors
+
+    function ConvertTo-SubjectPatterns {
+        param([string[]]$Patterns)
+        foreach ($pattern in $Patterns) {
+            if ([string]::IsNullOrWhiteSpace($pattern)) { throw 'Exclusion patterns cannot be empty.' }
+            $wildcard = [System.Management.Automation.WildcardPattern]::new($pattern, 'IgnoreCase, CultureInvariant')
+            [void]$wildcard.IsMatch('')
+            $wildcard
+        }
+    }
+
+    function Test-SubjectPattern {
+        param([string]$Subject, [System.Management.Automation.WildcardPattern[]]$Patterns)
+        foreach ($pattern in $Patterns) {
+            if ($pattern.IsMatch($Subject)) { return $true }
+        }
+        return $false
+    }
+
+    function Format-NoteGroups {
+        param($Groups)
+        $sections = [System.Collections.Generic.List[string]]::new()
+        foreach ($category in $categoryOrder) {
+            if ($Groups[$category].Count -eq 0) { continue }
+            $sections.Add("### $category")
+            $sections.Add('')
+            foreach ($entry in $Groups[$category]) { $sections.Add("- $entry") }
+            $sections.Add('')
+        }
+        if ($sections.Count -eq 0) { $sections.Add('- No release-note commits were found in the selected range.') }
+        return ($sections -join "`n").TrimEnd()
+    }
+
+    $changelogPatterns = @(ConvertTo-SubjectPatterns -Patterns ($Exclude + $ChangelogExclude))
+    $notesPatterns = @(ConvertTo-SubjectPatterns -Patterns ($Exclude + $ReleaseNotesExclude))
+    $omissions = [System.Collections.Generic.List[string]]::new()
 
     function Get-RangeNotes {
         param(
             [string]$GitRange,
-            [string]$ExplicitScope
+            [string]$ExplicitScope,
+            [switch]$WithReleaseNotes
         )
 
         $entries = [ordered]@{}
-        foreach ($cat in $categoryOrder) { $entries[$cat] = [System.Collections.Generic.List[string]]::new() }
+        $noteEntries = [ordered]@{}
+        foreach ($cat in $categoryOrder) {
+            $entries[$cat] = [System.Collections.Generic.List[string]]::new()
+            if ($WithReleaseNotes) { $noteEntries[$cat] = [System.Collections.Generic.List[string]]::new() }
+        }
         $jsonEntries = [System.Collections.Generic.List[object]]::new()
+        $entriesByLine = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
         $commitsIncluded = 0
 
         $logArgs = if ($GitRange.Contains('..')) {
@@ -131,56 +190,64 @@ function Update-ReleaseDocumentation {
                 $body = if ($fields.Count -gt 4) { $fields[4] } else { '' }
                 $parsed = ConvertFrom-ConventionalCommit -Subject $subject -Body $body
                 if (-not [string]::IsNullOrWhiteSpace($ExplicitScope) -and $parsed.Scope -ine $ExplicitScope) { continue }
-                $commitsIncluded++
+                $shortHash = $commitHash.Substring(0, [Math]::Min(7, $commitHash.Length))
+                $skipChangelog = Test-SubjectPattern -Subject $subject -Patterns $changelogPatterns
+                $skipNotes = $WithReleaseNotes -and (Test-SubjectPattern -Subject $subject -Patterns $notesPatterns)
+                if ($DryRun -and ($skipChangelog -or $skipNotes)) {
+                    $targets = if ($skipChangelog -and $skipNotes) { 'changelog and release notes' }
+                        elseif ($skipChangelog) { 'changelog' } else { 'release notes' }
+                    $omissions.Add("Excluded $shortHash $subject from $targets.")
+                }
+                if ($skipChangelog -and (-not $WithReleaseNotes -or $skipNotes)) { continue }
                 $category = $parsed.Category
                 $text = $parsed.ReleaseNote
-                $shortHash = $commitHash.Substring(0, [Math]::Min(7, $commitHash.Length))
-                $authorReference = Resolve-GitLabAuthorReference -Config $config -Name $author -Email $authorEmail
+                $authorReference = if (-not $DisableCommitAuthors) {
+                    Resolve-GitLabAuthorReference -Config $config -Name $author -Email $authorEmail
+                }
                 $metadata = [System.Collections.Generic.List[string]]::new(2)
-                if ($IncludeCommitHash) {
+                if ($showHash) {
                     $metadata.Add("[$shortHash]($commitBaseUri/$commitHash)")
                 }
-                if ($IncludeAuthor) {
+                if ($showAuthor) {
                     $metadata.Add($authorReference)
                 }
                 if ($metadata.Count -gt 0) { $text += " ($($metadata -join ' — '))" }
+                if ($WithReleaseNotes -and -not $skipNotes -and -not $noteEntries[$category].Contains($text)) {
+                    $noteEntries[$category].Add($text)
+                }
+                if ($skipChangelog) { continue }
+                $commitsIncluded++
                 if (-not $entries[$category].Contains($text)) { [void]$entries[$category].Add($text) }
 
                 $isVersionBump = $parsed.Breaking -or ($parsed.IsConventional -and $parsed.Type -in @('feat', 'fix', 'perf'))
-                if ($isVersionBump) {
-                    $jsonEntries.Add([ordered]@{
+                if ($isVersionBump -or ($WriteChangelogJson -and -not $Rebuild)) {
+                    $jsonEntry = [ordered]@{
                         category = $category
-                        type = $parsed.Type
-                        scope = $parsed.Scope
+                        type = if ($isVersionBump) { $parsed.Type } else { $null }
+                        scope = if ($isVersionBump) { $parsed.Scope } else { $null }
                         breaking = [bool]$parsed.Breaking
                         text = $parsed.ReleaseNote
-                        commit = [ordered]@{
+                        commit = if (-not $DisableShaHash) { [ordered]@{
                             short = $shortHash
                             hash = $commitHash
                             url = "$commitBaseUri/$commitHash"
-                        }
-                        author = [ordered]@{
+                        } } else { $null }
+                        author = if (-not $DisableCommitAuthors) { [ordered]@{
                             name = $author
                             reference = $authorReference
-                        }
-                    })
+                        } } else { $null }
+                    }
+                    if ($isVersionBump) { $jsonEntries.Add($jsonEntry) }
+                    if ($WriteChangelogJson -and -not $Rebuild) { $entriesByLine["$category|$text"] = $jsonEntry }
                 }
             }
         }
 
-        $sections = [System.Collections.Generic.List[string]]::new()
-        foreach ($cat in $categoryOrder) {
-            if ($entries[$cat].Count -eq 0) { continue }
-            $sections.Add("### $cat")
-            $sections.Add('')
-            foreach ($entry in $entries[$cat]) { $sections.Add("- $entry") }
-            $sections.Add('')
-        }
-        if ($sections.Count -eq 0) { $sections.Add('- No release-note commits were found in the selected range.') }
-
         return [PSCustomObject]@{
-            Body = ($sections -join "`n").TrimEnd()
+            Body = Format-NoteGroups -Groups $entries
+            ReleaseNotesBody = if ($WithReleaseNotes) { Format-NoteGroups -Groups $noteEntries }
             JsonEntries = $jsonEntries
+            EntriesByLine = $entriesByLine
             Included = $commitsIncluded
         }
     }
@@ -221,7 +288,7 @@ function Update-ReleaseDocumentation {
         $changelogBuilder.AppendLine('') | Out-Null
 
         $unreleasedRange = if ($reachableTags.Count -gt 0) { "$($reachableTags[-1])..HEAD" } else { 'HEAD' }
-        $unreleasedNotes = Get-RangeNotes -GitRange $unreleasedRange -ExplicitScope $Scope
+        $unreleasedNotes = Get-RangeNotes -GitRange $unreleasedRange -ExplicitScope $Scope -WithReleaseNotes
         $changelogBuilder.AppendLine($unreleasedNotes.Body) | Out-Null
         $changelogBuilder.AppendLine('') | Out-Null
         $changelogBuilder.AppendLine($changelogEnd) | Out-Null
@@ -282,7 +349,7 @@ $notesStart
 
 $rangeSummary
 
-$($unreleasedNotes.Body)
+$($unreleasedNotes.ReleaseNotesBody)
 
 $notesEnd
 "@.TrimEnd().Replace("`r`n", "`n").Replace("`n", $lineEnding)
@@ -323,6 +390,7 @@ $notesEnd
             if ($updatedChangelogJson -ne $existingChangelogJson) { $changedFiles.Add($ChangelogJsonPath) }
         }
 
+        if ($DryRun) { $omissions }
         if ($changedFiles.Count -eq 0) {
             Write-Output "Changelog is already current across all reachable Git tags."
             return
@@ -401,7 +469,7 @@ $notesEnd
         throw "Cannot finalize $Version from $FromTag because that version is already tagged. Generate an Unreleased draft or add a version-bumping commit before preparing another release."
     }
 
-    $rangeResult = Get-RangeNotes -GitRange "${FromTag}..HEAD" -ExplicitScope $Scope
+    $rangeResult = Get-RangeNotes -GitRange "${FromTag}..HEAD" -ExplicitScope $Scope -WithReleaseNotes
     $generatedBody = $rangeResult.Body
     $jsonEntries = $rangeResult.JsonEntries
     $commitsIncludedInMarkdown = $rangeResult.Included
@@ -465,7 +533,7 @@ $notesStart
 
 $rangeSummary
 
-$generatedBody
+$($rangeResult.ReleaseNotesBody)
 
 $notesEnd
 "@.TrimEnd().Replace("`r`n", "`n").Replace("`n", $lineEnding)
@@ -497,8 +565,7 @@ $notesEnd
             $dateMatch = [regex]::Match($updatedChangelog, "(?ms)^$([regex]::Escape($heading))\s*\r?\n\s*>\s*(?<date>\d{4}-\d{2}-\d{2})")
             if ($dateMatch.Success) { $dateMatch.Groups['date'].Value } else { [DateTime]::Today.ToString('yyyy-MM-dd') }
         } else { $null }
-        $currentEntriesByText = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
-        foreach ($entry in $jsonEntries) { $currentEntriesByText[[string]$entry.text] = $entry }
+        $currentEntriesByLine = $rangeResult.EntriesByLine
         $versions = [System.Collections.Generic.List[object]]::new()
         $releasePattern = '(?ms)^## \[(?<version>[^\]]+)\][^\r\n]*\r?\n(?<content>.*?)(?=^## \[|\z)'
         foreach ($releaseMatch in [regex]::Matches($updatedChangelog, $releasePattern)) {
@@ -514,12 +581,13 @@ $notesEnd
                 if ($categoryMatch.Success) { $category = $categoryMatch.Groups[1].Value; continue }
                 if ([string]::IsNullOrWhiteSpace($category) -or $line -notmatch '^-\s+(?<note>.+)$') { continue }
                 $note = $Matches['note'].Trim()
-                $metadataMatch = [regex]::Match($note, '^(?<text>.*) \(\[(?<short>[0-9a-f]{7,40})\]\((?<url>https?://[^)]+/(?<hash>[0-9a-f]{40}))\)(?: — (?<author>[^)]+))?\)$')
-                $noteText = if ($metadataMatch.Success) { $metadataMatch.Groups['text'].Value } else { $note }
-                if ($identityKey -ieq $versionIdentity -and $currentEntriesByText.ContainsKey($noteText)) {
-                    $markdownEntries.Add($currentEntriesByText[$noteText])
+                $entryKey = "$category|$note"
+                if ($identityKey -ieq $versionIdentity -and $currentEntriesByLine.ContainsKey($entryKey)) {
+                    $markdownEntries.Add($currentEntriesByLine[$entryKey])
                     continue
                 }
+                $metadataMatch = [regex]::Match($note, '^(?<text>.*) \(\[(?<short>[0-9a-f]{7,40})\]\((?<url>https?://[^)]+/(?<hash>[0-9a-f]{40}))\)(?: — (?<author>[^)]+))?\)$')
+                $noteText = if ($metadataMatch.Success) { $metadataMatch.Groups['text'].Value } else { $note }
                 $markdownEntries.Add([ordered]@{
                     category = $category
                     type = $null
@@ -586,6 +654,7 @@ $notesEnd
         $existingChangelogJson = if ([System.IO.File]::Exists($changelogJsonAbsolutePath)) { [System.IO.File]::ReadAllText($changelogJsonAbsolutePath) } else { '' }
         if ($updatedChangelogJson -ne $existingChangelogJson) { $changedFiles.Add($ChangelogJsonPath) }
     }
+    if ($DryRun) { $omissions }
     if ($changedFiles.Count -eq 0) {
         Write-Output "Release documentation is current for $FromTag..HEAD."
         return

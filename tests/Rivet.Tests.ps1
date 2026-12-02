@@ -473,6 +473,82 @@ Describe 'Invoke-RepositoryCommit' {
 }
 
 Describe 'Update-ReleaseDocumentation' {
+    It 'routes wildcard exclusions independently and previews the omissions without writing files' {
+        $repo = Join-Path $TestDrive 'release-exclusion-repo'
+        New-TestRepository -Root $repo
+        $config = Join-Path $repo 'repo_config.json'
+        New-TestConfig -Path $config
+        Invoke-TestGit $repo commit --allow-empty -m 'fix(internal)!: omit everywhere' | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'feat(core): notes only' | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix(core): changelog only' | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'feat(ui): include everywhere' | Out-Null
+        $changelogPath = Join-Path $repo 'CHANGELOG.md'
+        $notesPath = Join-Path $repo 'release-notes.md'
+        $jsonPath = Join-Path $repo 'docs/data/changelog.json'
+        $beforeChangelog = [System.IO.File]::ReadAllText($changelogPath)
+        $beforeNotes = [System.IO.File]::ReadAllText($notesPath)
+        $patterns = @{
+            Exclude = @('FIX(INTERNAL)!:*', 'ci:*')
+            ChangelogExclude = @('feat(core): notes only')
+            ReleaseNotesExclude = @('*changelog only')
+        }
+
+        $report = Invoke-Rivet -RepositoryRoot $repo -ConfigPath $config -RebuildChangelog -UpdateChangelogJson @patterns -DryRun -Raw
+        $omissions = @($report.Rows.Detail | Where-Object { $_ -like 'Excluded *' })
+        $omissions.Count | Should -Be 3
+        ($omissions -join "`n") | Should -Match 'Excluded [0-9a-f]{7} fix\(internal\)!: omit everywhere from changelog and release notes'
+        [System.IO.File]::ReadAllText($changelogPath) | Should -BeExactly $beforeChangelog
+        [System.IO.File]::ReadAllText($notesPath) | Should -BeExactly $beforeNotes
+        [System.IO.File]::Exists($jsonPath) | Should -BeFalse
+
+        Update-ReleaseDocumentation -RepositoryRoot $repo -ConfigPath $config -FromTag v1.0.0 -WriteChangelogJson @patterns -Confirm:$false | Out-Null
+        $changelog = [System.IO.File]::ReadAllText($changelogPath)
+        $notes = [System.IO.File]::ReadAllText($notesPath)
+        $changelog | Should -Not -Match 'omit everywhere|notes only'
+        $changelog | Should -Match 'changelog only'
+        $changelog | Should -Match 'include everywhere'
+        $notes | Should -Not -Match 'omit everywhere|changelog only'
+        $notes | Should -Match 'notes only'
+        $notes | Should -Match 'include everywhere'
+        $json = [System.IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json
+        $json.versions[0].entries.text | Should -Be @('Include everywhere.', 'Changelog only.')
+        (Get-ConventionalCommitVersion -RepositoryRoot $repo -Base v1.0.0).Version | Should -Be '2.0.0'
+    }
+
+    It 'applies exclusions to historical rebuilds and hides attribution independently' {
+        $repo = Join-Path $TestDrive 'release-attribution-repo'
+        New-TestRepository -Root $repo
+        $config = Join-Path $repo 'repo_config.json'
+        New-TestConfig -Path $config
+        Invoke-TestGit $repo commit --allow-empty -m 'feat(core): omit historical change' | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'feat(core): keep historical change' | Out-Null
+        Invoke-TestGit $repo tag v1.1.0 | Out-Null
+        Invoke-TestGit $repo commit --allow-empty -m 'fix(core): current change' | Out-Null
+        $generate = @{ RepositoryRoot = $repo; ConfigPath = $config; WriteChangelogJson = $true; Confirm = $false }
+        $changelogPath = Join-Path $repo 'CHANGELOG.md'
+        $notesPath = Join-Path $repo 'release-notes.md'
+        $jsonPath = Join-Path $repo 'docs/data/changelog.json'
+
+        Update-ReleaseDocumentation @generate -Rebuild -ChangelogExclude '*omit historical change' -DisableCommitAuthers | Out-Null
+        $changelog = [System.IO.File]::ReadAllText($changelogPath)
+        $changelog | Should -Not -Match 'omit historical change|@fixture-user'
+        $changelog | Should -Match 'keep historical change'
+        $changelog | Should -Match '/commit/[0-9a-f]{40}'
+        $json = [System.IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json
+        $json.versions.entries.text | Should -Not -Contain 'Omit historical change.'
+        $json.versions[0].entries[0].author | Should -BeNullOrEmpty
+        $json.versions[0].entries[0].commit.hash | Should -Match '^[0-9a-f]{40}$'
+
+        Update-ReleaseDocumentation @generate -FromTag v1.1.0 -Version 1.1.1 -DisableShaHash | Out-Null
+        $notes = [System.IO.File]::ReadAllText($notesPath)
+        $notes | Should -Match 'Current change\. \(@fixture-user\)'
+        $notes | Should -Not -Match '/commit/'
+        $json = [System.IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json
+        $json.versions[0].entries[0].text | Should -Be 'Current change.'
+        $json.versions[0].entries[0].commit | Should -BeNullOrEmpty
+        $json.versions[0].entries[0].author.reference | Should -Be '@fixture-user'
+    }
+
     It 'uses GitHub links for <Mode> with <HostName> metadata in .rivet' -ForEach @(
         @{ Mode = 'draft'; HostName = 'github.com' }
         @{ Mode = 'finalize'; HostName = 'github.com' }
