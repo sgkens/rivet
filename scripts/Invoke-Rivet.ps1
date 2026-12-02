@@ -97,6 +97,21 @@
 .PARAMETER IncludeAuthor
     Whether to include author mentions in generated release notes (default: true).
 
+.PARAMETER Exclude
+    Subject wildcard patterns for changelog and release notes.
+
+.PARAMETER ChangelogExclude
+    Additional subject wildcard patterns for changelog Markdown and JSON.
+
+.PARAMETER ReleaseNotesExclude
+    Additional subject wildcard patterns for release notes.
+
+.PARAMETER DisableCommitAuthors
+    Omits author attribution from generated release documentation entries.
+
+.PARAMETER DisableShaHash
+    Omits commit hashes and links from generated release documentation entries.
+
 .PARAMETER SyncGitLabMetadata
     Synchronizes project description, topics, and labels with GitLab.
 
@@ -232,6 +247,11 @@ function Invoke-Rivet {
 
         [switch]$IncludeCommitHash = $true,
         [switch]$IncludeAuthor = $true,
+        [string[]]$Exclude,
+        [string[]]$ChangelogExclude,
+        [string[]]$ReleaseNotesExclude,
+        [Alias('DisableCommitAuthers')][switch]$DisableCommitAuthors,
+        [switch]$DisableShaHash,
         [switch]$SyncGitLabMetadata,
         [switch]$DeleteMissingLabels,
         [switch]$Commit,
@@ -550,20 +570,32 @@ function Invoke-Rivet {
             $actionVerb = if ($RebuildChangelog) { 'Rebuilding complete changelog from' } else { 'Generating changelog and release notes from' }
             Write-LazyLog -Level act -Title 'RELEASE' -Message "$actionVerb $rangeMessage." -Log
             $releaseParameters = @{
-                RepositoryRoot     = $resolvedRepoRoot
-                ConfigPath         = $resolvedConfigPath
-                Finalize           = $FinalizeRelease
-                Rebuild            = $RebuildChangelog
-                IncludeCommitHash  = $IncludeCommitHash
-                IncludeAuthor      = $IncludeAuthor
-                WriteChangelogJson = $UpdateChangelogJson
-                DryRun             = $DryRun
+                RepositoryRoot       = $resolvedRepoRoot
+                ConfigPath           = $resolvedConfigPath
+                Finalize             = $FinalizeRelease
+                Rebuild              = $RebuildChangelog
+                IncludeCommitHash    = $IncludeCommitHash
+                IncludeAuthor        = $IncludeAuthor
+                WriteChangelogJson   = $UpdateChangelogJson
+                DryRun               = $DryRun
+                DisableCommitAuthors = $DisableCommitAuthors
+                DisableShaHash       = $DisableShaHash
+            }
+            foreach ($option in @('Exclude', 'ChangelogExclude', 'ReleaseNotesExclude')) {
+                if ($PSBoundParameters.ContainsKey($option)) { $releaseParameters[$option] = $PSBoundParameters[$option] }
             }
             if (-not [string]::IsNullOrWhiteSpace($FromTag)) { $releaseParameters.FromTag = $FromTag }
             if (-not [string]::IsNullOrWhiteSpace($ReleaseVersion)) { $releaseParameters.Version = $ReleaseVersion }
             elseif (-not $SkipVersion) { $releaseParameters.Version = $version.Version }
             if (-not [string]::IsNullOrWhiteSpace($CommitScope)) { $releaseParameters.Scope = $CommitScope }
-            $null = @(Update-ReleaseDocumentation @releaseParameters *>&1)
+            $releaseOutput = @(Update-ReleaseDocumentation @releaseParameters *>&1)
+            if ($DryRun) {
+                foreach ($line in $releaseOutput) {
+                    if ($line -is [string] -and $line.StartsWith('Excluded ')) {
+                        Add-ReportRow -State 'SKIP' -Label 'RELEASE' -Detail $line
+                    }
+                }
+            }
             $modeDetail = if ($DryRun -and $RebuildChangelog) {
                 'complete changelog previewed'
             } elseif ($RebuildChangelog) {

@@ -339,6 +339,11 @@ class RivetHelpParamCompleter : IArgumentCompleter {
             @{ Name = 'MergeTargetBranch'; ToolTip = 'Set the merge-request target branch (default: main)' }
             @{ Name = 'IncludeCommitHash'; ToolTip = 'Include linked short hashes in generated change lists' }
             @{ Name = 'IncludeAuthor'; ToolTip = 'Include GitLab author mentions in generated change lists' }
+            @{ Name = 'Exclude'; ToolTip = 'Omit matching commit subjects from changelog and release notes' }
+            @{ Name = 'ChangelogExclude'; ToolTip = 'Omit matching commit subjects from changelog Markdown and JSON' }
+            @{ Name = 'ReleaseNotesExclude'; ToolTip = 'Omit matching commit subjects from release notes' }
+            @{ Name = 'DisableCommitAuthors'; ToolTip = 'Omit author attribution from generated release documents' }
+            @{ Name = 'DisableShaHash'; ToolTip = 'Omit per-entry commit hashes and links from release documents' }
             @{ Name = 'SyncGitLabMetadata'; ToolTip = 'Synchronize configured GitLab project metadata' }
             @{ Name = 'DeleteMissingLabels'; ToolTip = 'Delete managed GitLab labels absent from config' }
             @{ Name = 'Commit'; ToolTip = 'Open the reviewed Conventional Commit workflow' }

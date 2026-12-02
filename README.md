@@ -382,6 +382,21 @@ Rebuild entire changelog history across all tags:
 ./rivet.ps1 rebuild-changelog
 ```
 
+Preview exclusions and disable attribution in the generated entries:
+
+```powershell
+./rivet.ps1 -RebuildChangelog -Exclude 'chore(release):*','ci:*' -ReleaseNotesExclude 'docs:*' -DisableCommitAuthors -DisableShaHash -DryRun
+```
+
+The three exclusion parameters accept case-insensitive PowerShell wildcard patterns for the
+original Git subject. `-Exclude` applies to both outputs. `-ChangelogExclude` also affects the
+JSON projection, and `-ReleaseNotesExclude` applies to release notes. Dry runs list each omitted
+commit and the affected output. Release version calculation still uses the complete commit range.
+
+`-DisableCommitAuthors` and `-DisableShaHash` override the corresponding inclusion switches for
+generated release documents. They also set the corresponding per-entry JSON metadata to null.
+The same parameters work when drafting or finalizing release documents.
+
 ## Merge request document & GitLab automation
 
 ### Conceptual
@@ -886,6 +901,11 @@ flowchart TD
 | `MergeTargetBranch`               | `string`   | `main`       | Specifies target branch recorded in generated `mr.md`.                                                                                                                                                                               |
 | `IncludeCommitHash`               | `switch`   | `true`       | Appends linked short commit hashes to generated change items (`:$false` to omit).                                                                                                                                                    |
 | `IncludeAuthor`                   | `switch`   | `true`       | Appends author mentions to generated change items (`:$false` to omit).                                                                                                                                                               |
+| `Exclude` | `string[]` | unset | Subject wildcard patterns for both generated release documents. |
+| `ChangelogExclude` | `string[]` | unset | Additional subject wildcard patterns for changelog Markdown and JSON. |
+| `ReleaseNotesExclude` | `string[]` | unset | Additional subject wildcard patterns for release notes. |
+| `DisableCommitAuthors` / `DisableCommitAuthers` | `switch` | `false` | Omits author references from generated release entries. |
+| `DisableShaHash` | `switch` | `false` | Omits per-entry commit hashes and links from generated release entries. |
 | `SyncGitLabMetadata`              | `switch`   | `false`      | Synchronizes project description, topics, and managed labels to GitLab.                                                                                                                                                              |
 | `DeleteMissingLabels`             | `switch`   | `false`      | Purges remote GitLab labels not present in `repo_meta.json` during sync.                                                                                                                                                             |
 | `Commit`                          | `switch`   | `false`      | Opens interactive Conventional Commit staging and review workflow.                                                                                                                                                                   |
